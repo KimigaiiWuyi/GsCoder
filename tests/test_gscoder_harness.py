@@ -1158,6 +1158,21 @@ def test_kanban_concurrency_real_session_log_and_cross_week_audit(
                 ctx, "DemoWeatherPlugin/helper.py", old_text="UNIT = 'F'", new_text="UNIT = 'Fahrenheit'"
             )
             await AIAgentTask.update_data_by_data(select_data={"id": task_a.id}, update_data={"status": "running"})
+            # 空输出（如续作取消）归档为 failed 而非 completed
+            await _settle_coder_run_archive(
+                AgentHookContext(
+                    point=AgentHookPoint.AFTER_RUN,
+                    ev=ctx.deps.ev,
+                    session_id=sid_a,
+                    create_by="CapabilityAgent",
+                    is_subagent=True,
+                    result_text="",
+                )
+            )
+            failed_rec = await GsCoderRunRecord.resolve_by_ref(rec_uid)
+            assert failed_rec is not None and failed_rec.status == "failed"
+            # 恢复账本并验证正常完成归档
+            get_or_create_ledger().record_uid = rec_uid
             await _settle_coder_run_archive(
                 AgentHookContext(
                     point=AgentHookPoint.AFTER_RUN,

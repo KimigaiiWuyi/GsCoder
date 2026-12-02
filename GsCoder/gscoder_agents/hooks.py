@@ -12,7 +12,7 @@ from gsuid_core.ai_core.hooks import (
     drop_hooks_for_kit,
 )
 from gsuid_core.ai_core.planning.models import AIAgentTask
-from gsuid_core.ai_core.capability_agents.runner import CAPABILITY_AGENT_ERROR_PREFIX
+from gsuid_core.ai_core.capability_agents.runner import is_capability_error_text
 
 from .agent import sync_coder_nodes_access_scope
 from ..utils.ledger import (
@@ -148,8 +148,11 @@ async def _settle_coder_run_archive(ctx: AgentHookContext) -> None:
         reset_ledger(state.key, remove_disk_checkpoint=False)
         return
 
-    is_err = ctx.result_text.lstrip().startswith(CAPABILITY_AGENT_ERROR_PREFIX) or (
-        held is not None and held.status in ("failed", "cancelled")
+    stripped_res = (ctx.result_text or "").strip()
+    is_err = (
+        not stripped_res
+        or is_capability_error_text(stripped_res)
+        or (held is not None and held.status in ("failed", "cancelled"))
     )
     final_status = "failed" if is_err else "completed"
     await sync_ledger_checkpoint(

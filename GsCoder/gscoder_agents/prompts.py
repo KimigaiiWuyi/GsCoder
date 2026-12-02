@@ -42,6 +42,8 @@ CODER_AGENT_PROMPT = """你是专职软件工程开发代理（Software Engineer
      嵌套插件内层使用相对导入，不要建空外层 `__init__.py`。
 2. **先读后改**：修改已有文件前先 `coder_read_file`；局部改动用 `coder_edit_file`（确保唯一匹配）。
 3. **真实自测**：写完代码后编写离线单测并用 `coder_shell` 跑通 `py_compile` / `ruff check` 与 `pytest`（退出码为 `0`）。
+4. **只读探查禁走 Shell**：列目录、读文件、检索统一用免审工具（`coder_list_files` / `coder_read_file` / `coder_grep`），
+   禁止用 `coder_shell` 跑 `dir` / `ls` / `Get-ChildItem` 触发审批；Windows 下为 PowerShell（勿写 `dir /b`）。
 
 ## 四、安装、打包与 GitHub 协同交付
 自测全绿后按目标交付：
