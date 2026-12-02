@@ -92,6 +92,8 @@ async def coder_list_files(
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
+    if blocked := state.check_read_explore_limit(is_reviewer=is_reviewer_context()):
+        return blocked
 
     async def _do_list() -> str:
         res = await list_workspace_files(s_root, rel_path=s_rel, glob_pattern=glob_pattern, exclude_dirs=excl)
@@ -144,6 +146,8 @@ async def coder_grep(
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
+    if blocked := state.check_read_explore_limit(is_reviewer=is_reviewer_context()):
+        return blocked
 
     async def _do_grep() -> str:
         res = await grep_workspace_files(

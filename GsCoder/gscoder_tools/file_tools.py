@@ -182,6 +182,8 @@ async def coder_read_file(
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
+    if blocked := state.check_read_explore_limit(is_reviewer=is_reviewer_context()):
+        return blocked
 
     async def _do_read() -> str:
         if await asyncio.to_thread(resolved_path.is_dir):

@@ -19,6 +19,7 @@ from pydantic_ai.models.test import TestModel
 from gsuid_core.models import Event
 from GsCoder.utils.ledger import (
     _STATES,
+    READ_ONLY_EXPLORE_HARD_LIMIT,
     reset_ledger,
     register_bg_job,
     get_or_create_ledger,
@@ -223,10 +224,21 @@ def test_edit_stale_guard_isolated_py_compile_and_packaging(
             existing.write_bytes(b"val = 10\r\n")
             assert "拒绝盲改" in await coder_write_file(ctx, "unseen.py", "val = 20\n")
             assert "    1 | val = 10" in await coder_read_file(ctx, "unseen.py")
+            # 连续只读探查达硬上限后熔断，审阅豁免；写盘后自动解除
+            for _ in range(READ_ONLY_EXPLORE_HARD_LIMIT - 1):
+                await coder_list_files(ctx)
+            for blocked_out in (
+                await coder_read_file(ctx, "unseen.py"),
+                await coder_list_files(ctx),
+                await coder_grep(ctx, "val"),
+            ):
+                assert "只读探查熔断" in blocked_out
+            assert get_or_create_ledger().check_read_explore_limit(is_reviewer=True) == ""
             assert "最相近片段" in await coder_edit_file(ctx, "unseen.py", old_text="val = 999", new_text="val = 20")
             assert "✅ 已更新" in await coder_edit_file(
                 ctx, "unseen.py", old_text="val = 10", new_text="val = 42\ntitle = 'a'"
             )
+            assert "val = 42" in await coder_read_file(ctx, "unseen.py")
 
             # P1-7 #2：非 UTF-8 文件拒绝编辑且不破坏原字节
             bad_enc = ws_dir / "legacy_gbk.txt"

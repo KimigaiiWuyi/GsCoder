@@ -26,6 +26,8 @@ _STATE_IDLE_TTL_SEC = 7200.0
 _EXITED_JOB_TTL_SEC = 3600.0
 _MAX_RUNNING_BG_JOBS = 8
 _MAX_BG_JOBS_PER_TASK = 4
+READ_ONLY_EXPLORE_SOFT_LIMIT = 6
+READ_ONLY_EXPLORE_HARD_LIMIT = 15
 
 
 class _PersistedSnapshotEntry(TypedDict):
@@ -155,15 +157,24 @@ class WorkspaceSessionState:
         self.read_only_ops = 0
         self.record_read(resolved_path, new_bytes, mtime_ns)
 
+    def check_read_explore_limit(self, *, is_reviewer: bool) -> str:
+        if is_reviewer or self.dirty_files or self.read_only_ops < READ_ONLY_EXPLORE_HARD_LIMIT:
+            return ""
+        return (
+            f"⛔ [只读探查熔断] 已连续只读探查 {self.read_only_ops} 次且尚未写入任何代码，拒绝继续探查。"
+            "请立即调用 `coder_write_file` / `coder_edit_file` 落盘代码；"
+            "若仅需结论或信息缺失无法开发，请立即整理现状并交付退出。"
+        )
+
     def note_read_op(self, *, is_reviewer: bool) -> str:
         if is_reviewer or self.dirty_files:
             return ""
         self.read_only_ops += 1
-        if self.read_only_ops < 6:
+        if self.read_only_ops < READ_ONLY_EXPLORE_SOFT_LIMIT:
             return ""
         return (
-            f"\n\n⚠️ [进度提醒] 已连续只读探查 {self.read_only_ops} 次且尚未写入任何代码；"
-            "请立即并行调用 `coder_write_file` 落盘首版代码与离线单测，再用 `coder_shell` 运行校验。"
+            f"\n\n⚠️ [进度提醒] 已连续只读探查 {self.read_only_ops}/{READ_ONLY_EXPLORE_HARD_LIMIT} 次，"
+            "尚未写入任何代码；请立即并行调用 `coder_write_file` 落盘首版代码与离线单测，再用 `coder_shell` 运行校验。"
         )
 
     def mark_verified(self, command: str) -> None:
