@@ -1,0 +1,9 @@
+[project]
+name = "gs-coder"
+version = "0.1.0"
+description = "GsCore 软件工程 Coding Harness 插件（对接 Kanban 看板与 ArtifactSyncedWorkspace）"
+authors = [{ name = "KimigaiiWuyi", email = "444835641@qq.com" }]
+dependencies = []
+requires-python = ">=3.11,<4.0"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }

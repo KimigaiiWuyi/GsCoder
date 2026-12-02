@@ -1,0 +1,1 @@
+"""GsCoder shared utilities."""
