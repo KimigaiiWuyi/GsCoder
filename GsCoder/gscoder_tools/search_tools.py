@@ -6,9 +6,10 @@ from pathlib import Path
 
 from pydantic_ai import RunContext
 
+from gsuid_core.models import Event
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.workspace import _is_inside
 
 from .common import is_reviewer_context, visible_to_coder_nodes, ensure_session_workspace
@@ -21,6 +22,7 @@ from ..utils.permissions import (
     get_ceiling_root,
     get_artifacts_root,
     resolve_coder_path,
+    check_coder_operator,
     evaluate_read_access,
     format_rel_to_ceiling,
     record_coder_violation,
@@ -40,12 +42,14 @@ def _cap_search_output(raw: str, max_chars: int) -> str:
 
 async def _prepare_search_scope(
     path: str,
+    ev: Event | None,
 ) -> tuple[WorkspaceSessionState, Path, Path, AccessCheckResult, Path, str, tuple[Path, ...]]:
-    state = get_or_create_ledger()
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     art_root, ws_root = await ensure_session_workspace(state)
     ceiling = get_ceiling_root()
-    target = resolve_coder_path(path, ws_root, for_write=False, ceiling=ceiling)
-    verdict = evaluate_read_access(target, ws_root, raw_path=path, ceiling=ceiling)
+    target = resolve_coder_path(path, ws_root, for_write=False, ceiling=ceiling, is_master=caller_is_master)
+    verdict = evaluate_read_access(target, ws_root, raw_path=path, ceiling=ceiling, is_master=caller_is_master)
     data_root = get_data_root(ceiling)
     art_task_root = (
         art_root.parent.resolve() if _is_inside(art_root.parent.resolve(), get_artifacts_root(ceiling)) else art_root
@@ -67,7 +71,7 @@ async def _prepare_search_scope(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -84,7 +88,7 @@ async def coder_list_files(
         path: 工作区相对路径，或 `@host/<路径>` 访问宿主机 gsuid_core 根下目录，默认 "."
         glob_pattern: 可选通配过滤模式，例如 "*.py" 或 "**/test_*.py"
     """
-    state, ceiling, target, verdict, s_root, s_rel, excl = await _prepare_search_scope(path)
+    state, ceiling, target, verdict, s_root, s_rel, excl = await _prepare_search_scope(path, ctx.deps.ev)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
@@ -111,7 +115,7 @@ async def coder_list_files(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -136,7 +140,7 @@ async def coder_grep(
         literal: 是否将 pattern 当作字面量字符串而非正则，默认 False
         ignore_case: 是否忽略大小写，默认 False
     """
-    state, ceiling, target, verdict, s_root, s_rel, excl = await _prepare_search_scope(path)
+    state, ceiling, target, verdict, s_root, s_rel, excl = await _prepare_search_scope(path, ctx.deps.ev)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import httpx
 
 from gsuid_core.models import Event
+from gsuid_core.ai_core.tool_risk import event_is_master
 
 from .proc import run_git
 from .resource import rmtree_force_sync, atomic_write_text_sync
@@ -153,9 +154,8 @@ async def inspect_github_connection_and_repo(
     *,
     ev: Event | None = None,
 ) -> RepoAccessSummary:
-    """检查 GsCoder 配置的 `github_pat` 与目标 `owner/repo` 权限（无 PAT 时仍支持查询公开仓）。"""
-    _ = ev
-    token = _get_github_pat()
+    """检查 GsCoder 配置的 `github_pat` 与目标 `owner/repo` 权限（非主人或无 PAT 时仅匿名查询公开仓）。"""
+    token = _get_github_pat() if event_is_master(ev) else ""
     cleaned_repo = clean_repo_slug(repo_full_name)
 
     if not token and not cleaned_repo:
@@ -245,13 +245,12 @@ async def fetch_pr_context_and_checkout(
     checkout_code: bool = False,
     ev: Event | None = None,
 ) -> tuple[bool, str]:
-    """分页拉取 PR 补丁并隔离落盘至 `artifact_root/_pr_review/`（公开 PR 支持免 PAT 读取）。"""
-    _ = ev
+    """分页拉取 PR 补丁并隔离落盘至 `artifact_root/_pr_review/`（非主人或公开 PR 免 PAT 读取）。"""
     cleaned = clean_repo_slug(repo_full_name)
     if not is_valid_repo_name(cleaned) or pr_number <= 0:
         return False, "参数无效：请提供合法 `owner/repo` 与正整数 `pr_number`。"
 
-    token = _get_github_pat()
+    token = _get_github_pat() if event_is_master(ev) else ""
     all_files: list[dict[str, object]] = []
     try:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, follow_redirects=True) as client:

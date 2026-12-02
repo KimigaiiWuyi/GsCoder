@@ -33,7 +33,11 @@ from GsCoder.gscoder_agents.hooks import (
     _bind_coder_session,
     _settle_coder_run_archive,
 )
-from GsCoder.gscoder_config.config import GSCODER_CONFIG, set_permission_mode
+from GsCoder.gscoder_config.config import (
+    GSCODER_CONFIG,
+    set_access_scope,
+    set_permission_mode,
+)
 from gsuid_core.ai_core.agent_node import get_node, match_capability_node
 from GsCoder.gscoder_tools.file_tools import coder_edit_file, coder_read_file, coder_write_file
 from GsCoder.gscoder_tools.shell_tools import coder_shell
@@ -121,6 +125,7 @@ def _setup_fake_ceiling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
         lambda k: ["100000001"] if k == "masters" else orig_get_cfg(k),
     )
     monkeypatch.setattr(cfg_mod.GSCODER_CONFIG, "CONFIG_PATH", tmp_path / "gscoder_test_cfg.json")
+    set_access_scope("master_only")
     set_permission_mode("request_review")
     GSCODER_CONFIG.set_config("github_pat", "")
     GSCODER_CONFIG.set_config("github_write_enabled", False)
@@ -676,6 +681,83 @@ def test_secret_guards_toctou_and_plugin_install_rollback(
                 "backup_secret",
             ):
                 assert leaked not in grep_sec
+
+            # 动态切换 access_scope 即时生效 + 多租户非主人工作区/终端/历史隔离（即使全局处于 turbo）
+            from GsCoder.gscoder_tools.common import visible_to_coder_nodes, visible_to_master_coder_nodes
+            from gsuid_core.ai_core.tool_risk import refuse_master_only_node
+
+            register_coder_agents()
+            ctx_u2 = _make_ctx(user_id="100000002", user_pm=6, group_id="group_1")
+            ctx_u3 = _make_ctx(user_id="100000003", user_pm=6, group_id="group_1")
+            coder_node = get_node("coder_agent")
+            reviewer_node = get_node("code_reviewer_agent")
+            assert coder_node is not None and reviewer_node is not None
+            assert coder_node.master_only is True and reviewer_node.master_only is True
+            assert refuse_master_only_node(ctx_u2.deps.ev, coder_node) is not None
+            assert perms.check_coder_operator(ctx_u2.deps.ev)[0] is False
+
+            set_access_scope("all_users")
+            assert coder_node.master_only is False and reviewer_node.master_only is False
+            assert refuse_master_only_node(ctx_u2.deps.ev, coder_node) is None
+            assert perms.check_coder_operator(ctx_u2.deps.ev)[0] is True
+
+            ws_u2 = ceiling / "data" / "ai_core" / "artifacts" / "root_u2" / "task_u2" / "workspace"
+            ws_u3 = ceiling / "data" / "ai_core" / "artifacts" / "root_u3" / "task_u3" / "workspace"
+            ws_u2.mkdir(parents=True, exist_ok=True)
+            ws_u3.mkdir(parents=True, exist_ok=True)
+            pending_gates.clear()
+
+            tok_u2 = bind_plan_context(
+                PlanRunContext(
+                    task_id="task_u2",
+                    root_task_id="root_u2",
+                    artifact_workspace=ws_u2,
+                    allowed_write_roots=[ws_u2],
+                    agent_profile="coder_agent",
+                )
+            )
+            try:
+                assert visible_to_coder_nodes(ctx_u2) is True
+                assert visible_to_master_coder_nodes(ctx_u2) is False
+                init_u2 = await coder_init_workspace(ctx_u2, mode="scratch")
+                assert "isolated_scratch" in init_u2
+                u2_rec_uid = get_or_create_ledger(ev=ctx_u2.deps.ev).record_uid
+                assert "✅ 已新建" in await coder_write_file(ctx_u2, "calc.py", "SECRET_U2 = 42\n")
+                sh_u2 = await coder_shell(ctx_u2, "python -m py_compile calc.py")
+                assert "[exit_code: 0]" in sh_u2
+            finally:
+                reset_plan_context(tok_u2)
+
+            tok_u3 = bind_plan_context(
+                PlanRunContext(
+                    task_id="task_u3",
+                    root_task_id="root_u3",
+                    artifact_workspace=ws_u3,
+                    allowed_write_roots=[ws_u3],
+                    agent_profile="coder_agent",
+                )
+            )
+            try:
+                assert "权限隔离" in await coder_init_workspace(ctx_u3, mode="plugin")
+                assert "权限隔离" in await coder_init_workspace(ctx_u3, mode="worktree", repo_alias="gsuid_core")
+                await coder_init_workspace(ctx_u3, mode="scratch")
+                assert "权限隔离" in await coder_read_file(ctx_u3, str(ws_u2 / "calc.py"))
+                assert "权限隔离" in await coder_write_file(ctx_u3, str(ws_u2 / "pwn.py"), "X = 1\n")
+                assert "权限隔离" in await coder_read_file(ctx_u3, "@host/gsuid_core/sample_mod.py")
+                assert "权限隔离" in await coder_list_files(ctx_u3, path="@host")
+                assert "权限隔离" in await coder_shell(ctx_u3, "pytest -q")
+                assert "已拒绝" in await coder_install_plugin(ctx_u3, "DemoBox")
+                assert u2_rec_uid not in await coder_search_history(ctx_u3, query="calc.py")
+                assert "权限隔离" in await coder_inspect_run(ctx_u3, ref_id=u2_rec_uid, section="overview")
+                assert u2_rec_uid in await coder_search_history(ctx_u2, query="")
+                assert pending_gates == []
+            finally:
+                reset_plan_context(tok_u3)
+                reset_ledger("task_u2")
+                reset_ledger("task_u3")
+                set_access_scope("master_only")
+
+            assert coder_node.master_only is True
 
             import GsCoder.database.models as gsc_models
 

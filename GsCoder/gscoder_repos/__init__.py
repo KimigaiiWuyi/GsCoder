@@ -17,7 +17,9 @@ from ..utils.repo_registry import bind_repo, unbind_repo, list_registered_repos
 from ..gscoder_config.config import (
     get_str_cfg,
     get_bool_cfg,
+    get_access_scope,
     get_str_list_cfg,
+    set_access_scope,
     get_permission_mode,
     set_permission_mode,
 )
@@ -33,6 +35,7 @@ async def cmd_permission_mode(bot: Bot, ev: Event) -> None:
     arg = ev.text.strip().lower()
     if not arg:
         cur = get_permission_mode()
+        scope = get_access_scope()
         pat = get_str_cfg("github_pat").strip()
         gh_line = (
             f"已配置专属 `github_pat`（已脱敏，长度 {len(pat)}）"
@@ -41,6 +44,11 @@ async def cmd_permission_mode(bot: Bot, ev: Event) -> None:
         )
         gh_w = get_bool_cfg("github_write_enabled", False)
         gh_repos = get_str_list_cfg("allowed_github_repos")
+        scope_desc = (
+            "仅主人可触发"
+            if scope == "master_only"
+            else "所有人可触发（非主人强制隔离在其自身任务的独立工作区与公开 PR 只读审查内）"
+        )
         mode_desc = (
             "Request Review（仅工作区写与隔离静态检查免审，pytest/自由终端与跨区读写均需单次审批）"
             if cur == "request_review"
@@ -48,10 +56,27 @@ async def cmd_permission_mode(bot: Bot, ev: Event) -> None:
         )
         await bot.send(
             f"🛡️ GsCoder 当前权限状态（仅私聊可见）：\n"
+            f"- 允许调用范围：`{scope}` — {scope_desc}\n"
             f"- 本地权限模式：`{cur}` — {mode_desc}\n"
             f"- GitHub PAT：{gh_line}\n"
             f"- GitHub 远端写开关：`{gh_w}` | 白名单仓库：`{gh_repos or ['（空）']}`\n"
-            "切换指令：`coder模式 review` 或 `coder模式 turbo`"
+            "切换指令：`coder模式 review` / `coder模式 turbo` | `coder模式 master` / `coder模式 all`"
+        )
+        return
+
+    if arg in ("master", "master_only", "仅主人"):
+        ok = await asyncio.to_thread(set_access_scope, "master_only")
+        await bot.send(
+            "🔒 已将调用范围切换为 `master_only`（仅 Bot 主人可委派编码与审查代理）。" if ok else "❌ 写入配置失败。"
+        )
+        return
+
+    if arg in ("all", "all_users", "所有人"):
+        ok = await asyncio.to_thread(set_access_scope, "all_users")
+        await bot.send(
+            "👥 已将调用范围切换为 `all_users`（非主人仅限在各自独立任务工作区内运行 `scratch` 与只读审阅公开 PR）。"
+            if ok
+            else "❌ 写入配置失败。"
         )
         return
 
@@ -77,7 +102,9 @@ async def cmd_permission_mode(bot: Bot, ev: Event) -> None:
         )
         return
 
-    await bot.send("用法：`coder模式` 查看状态，或 `coder模式 review` / `coder模式 turbo` 切换。")
+    await bot.send(
+        "用法：`coder模式` 查看状态，或 `coder模式 review|turbo` 切本地权限、`coder模式 master|all` 切调用范围。"
+    )
 
 
 @sv_coder_admin.on_command(("仓库列表", "repos"), block=True)

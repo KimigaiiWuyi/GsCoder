@@ -12,6 +12,8 @@ from typing import Literal, TypedDict
 from pathlib import Path
 from dataclasses import field, dataclass
 
+from gsuid_core.models import Event
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.runtime import PlanRunContext, get_plan_context
 
 from .proc import kill_process_tree
@@ -284,16 +286,25 @@ def _prune_stale_ledgers(now: float) -> None:
         _BG_JOBS.pop(jid, None)
 
 
-def current_ledger_key(plan_ctx: PlanRunContext | None = None) -> tuple[str, str]:
+def current_ledger_key(plan_ctx: PlanRunContext | None = None, ev: Event | None = None) -> tuple[str, str]:
     ctx = plan_ctx if plan_ctx is not None else get_plan_context()
     if ctx is not None and ctx.task_id:
         return ctx.task_id, (ctx.root_task_id or ctx.task_id)
+    if ev is not None and not event_is_master(ev):
+        raw_uid = str(ev.user_id).strip()
+        if raw_uid:
+            safe_uid = "".join(c if (c.isalnum() or c in ("-", "_")) else "_" for c in raw_uid)[:48]
+            tag = f"adhoc_u_{safe_uid}"
+            return tag, tag
     return "adhoc_default", "adhoc_default"
 
 
-def get_or_create_ledger(plan_ctx: PlanRunContext | None = None) -> WorkspaceSessionState:
+def get_or_create_ledger(
+    plan_ctx: PlanRunContext | None = None,
+    ev: Event | None = None,
+) -> WorkspaceSessionState:
     _prune_stale_ledgers(time.time())
-    key, root_id = current_ledger_key(plan_ctx)
+    key, root_id = current_ledger_key(plan_ctx, ev)
     if key not in _STATES:
         restored = _restore_ledger_checkpoint_sync(key, root_id)
         _STATES[key] = restored if restored is not None else WorkspaceSessionState(key=key, root_task_id=root_id)
@@ -301,6 +312,8 @@ def get_or_create_ledger(plan_ctx: PlanRunContext | None = None) -> WorkspaceSes
     state.touch()
     if root_id and not state.root_task_id:
         state.root_task_id = root_id
+    if ev is not None and str(ev.user_id).strip() and not state.operator_id:
+        state.operator_id = str(ev.user_id).strip()
     return state
 
 

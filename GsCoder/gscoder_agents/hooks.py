@@ -14,6 +14,7 @@ from gsuid_core.ai_core.hooks import (
 from gsuid_core.ai_core.planning.models import AIAgentTask
 from gsuid_core.ai_core.capability_agents.runner import CAPABILITY_AGENT_ERROR_PREFIX
 
+from .agent import sync_coder_nodes_access_scope
 from ..utils.ledger import (
     reset_ledger,
     get_or_create_ledger,
@@ -52,6 +53,18 @@ def _match_gscoder_profile(session_id: str) -> str:
 
 
 @on_agent_hook(
+    AgentHookPoint.ASSEMBLE_TOOLS,
+    priority=450,
+    include_subagent=True,
+    timeout_ms=500,
+    kit_id=_HARNESS_KIT_ID,
+)
+async def _sync_coder_scope_before_assemble(ctx: AgentHookContext) -> None:
+    _ = ctx
+    sync_coder_nodes_access_scope()
+
+
+@on_agent_hook(
     AgentHookPoint.AFTER_ASSEMBLE_TOOLS,
     priority=450,
     create_by=("CapabilityAgent",),
@@ -67,7 +80,7 @@ async def _bind_coder_session(ctx: AgentHookContext) -> None:
     if profile == "code_reviewer_agent":
         ctx.drop_tools(*_REVIEWER_WRITE_DENY)
 
-    state = get_or_create_ledger()
+    state = get_or_create_ledger(ev=ctx.ev)
     first_bind = not state.session_id
     state.session_id = ctx.session_id
     state.agent_profile = profile
@@ -95,7 +108,7 @@ async def _settle_coder_run_archive(ctx: AgentHookContext) -> None:
     if not profile:
         return
 
-    state = get_or_create_ledger()
+    state = get_or_create_ledger(ev=ctx.ev)
     state.session_id = ctx.session_id
     state.agent_profile = profile
     if ctx.query and not state.goal:

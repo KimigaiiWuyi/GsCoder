@@ -10,7 +10,7 @@ from pydantic_ai import RunContext
 from gsuid_core.models import Event
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master
 
 from .common import visible_to_coder_nodes, ensure_session_workspace
 from ..utils.ledger import WorkspaceSessionState, get_or_create_ledger, save_ledger_checkpoint_sync
@@ -20,6 +20,7 @@ from ..utils.permissions import (
     gate_or_run_once,
     get_ceiling_root,
     resolve_coder_path,
+    check_coder_operator,
     evaluate_read_access,
     format_rel_to_ceiling,
     record_coder_violation,
@@ -55,6 +56,7 @@ async def _finish_workspace_init(
         state, ev=ev, status="running", log_event="step_started", log_message=log_message
     )
     await asyncio.to_thread(save_ledger_checkpoint_sync, state)
+    op_filter = None if event_is_master(ev) else (str(ev.user_id).strip() if ev is not None else "")
     board_banner = await render_board_view(
         current_task_id=state.kanban_task_id or state.key,
         current_target=state.target_name,
@@ -62,6 +64,7 @@ async def _finish_workspace_init(
         view="overview",
         limit=5,
         compact_for_init=True,
+        operator_filter=op_filter,
     )
     return rec_row.record_uid, board_banner
 
@@ -69,7 +72,7 @@ async def _finish_workspace_init(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=False,
@@ -88,8 +91,15 @@ async def coder_init_workspace(
         repo_alias: mode="worktree" 时必填的已授权仓库别名
         base_ref: mode="worktree" 时可选的基线分支或提交引用
     """
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     norm_mode = mode.strip().lower() or "scratch"
+    if not caller_is_master and norm_mode != "scratch":
+        return (
+            "⛔ 权限隔离：非主人会话仅支持独立的 `scratch` 工作区模式"
+            "（不支持宿主机 `plugin` 热加载与本地 `worktree` 仓库挂载）。"
+        )
     discover_skills = get_bool_cfg("auto_discover_repo_skills", True)
     ceiling = get_ceiling_root()
     perm_mode = get_permission_mode()
@@ -104,12 +114,13 @@ async def coder_init_workspace(
         state.base_ref = ""
         state.initialized = True
         _, ws_root = await ensure_session_workspace(state)
-        state.extra_env = build_toolchain_env(pythonpath_root=[ws_root, ceiling])
+        py_roots = [ws_root, ceiling] if caller_is_master else [ws_root]
+        state.extra_env = build_toolchain_env(pythonpath_root=py_roots)
 
         if norm_mode == "plugin":
             host_skills = await asyncio.to_thread(_discover_workspace_skills_sync, ceiling) if discover_skills else ""
             state.verify_cmd = "pytest -q"
-            rec_uid, board_banner = await _finish_workspace_init(state, ctx.deps.ev, "初始化零拷贝 plugin 工作区")
+            rec_uid, board_banner = await _finish_workspace_init(state, ev, "初始化零拷贝 plugin 工作区")
             parts = [
                 f"✅ 已初始化 `plugin` 零拷贝插件开发工作区（模式：`{perm_mode}` | 归档号：`{rec_uid}`）。",
                 f"- 可写工作目录：`{ws_root}`（在 `<PluginName>/` 写插件，在 `tests/` 写离线单测）",
@@ -123,11 +134,12 @@ async def coder_init_workspace(
 
         report, v_cmd = await build_repo_context_report(ws_root, include_repo_skills=discover_skills)
         state.verify_cmd = v_cmd
-        rec_uid, board_banner = await _finish_workspace_init(state, ctx.deps.ev, "初始化 scratch 独立工作区")
-        repos = await asyncio.to_thread(list_registered_repos)
+        rec_uid, board_banner = await _finish_workspace_init(state, ev, "初始化 scratch 独立工作区")
+        repos = await asyncio.to_thread(list_registered_repos) if caller_is_master else {}
         repo_hint = f"\n可挂载的授权 Git 仓库别名：{', '.join(sorted(repos.keys()))}" if repos else ""
+        mode_tag = perm_mode if caller_is_master else "isolated_scratch"
         return (
-            f"✅ 已初始化 `scratch` 独立工作区（模式：`{perm_mode}` | 归档号：`{rec_uid}`）。\n\n"
+            f"✅ 已初始化 `scratch` 独立工作区（模式：`{mode_tag}` | 归档号：`{rec_uid}`）。\n\n"
             f"{board_banner}\n\n{report}{repo_hint}"
         )
 
@@ -183,7 +195,7 @@ async def coder_init_workspace(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -204,11 +216,13 @@ async def coder_git_inspect(
         path: 可选相对路径过滤
         repo_dir: 目标 Git 仓库目录，默认 "."（可传 `@host` 或 `@host/gsuid_core/plugins/<Name>`）
     """
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     _, ws_root = await ensure_session_workspace(state)
     ceiling = get_ceiling_root()
-    target_repo = resolve_coder_path(repo_dir, ws_root, for_write=False, ceiling=ceiling)
-    verdict = evaluate_read_access(target_repo, ws_root, raw_path=repo_dir, ceiling=ceiling)
+    target_repo = resolve_coder_path(repo_dir, ws_root, for_write=False, ceiling=ceiling, is_master=caller_is_master)
+    verdict = evaluate_read_access(target_repo, ws_root, raw_path=repo_dir, ceiling=ceiling, is_master=caller_is_master)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason

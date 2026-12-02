@@ -13,19 +13,34 @@ from gsuid_core.ai_core.planning.runtime import get_plan_context
 from gsuid_core.ai_core.planning.workspace import _is_inside, task_workspace_root
 
 from ..utils.ledger import WorkspaceSessionState
-from ..utils.permissions import get_ceiling_root
+from ..utils.permissions import get_ceiling_root, is_coder_operator_allowed
 from ..utils.repo_registry import build_toolchain_env
 
 CODER_NODE_IDS: frozenset[str] = frozenset({"coder_agent", "code_reviewer_agent"})
 
 
 def visible_to_coder_nodes(ctx: RunContext[ToolContext]) -> bool:
-    """严格 fail-closed：仅在主人触发且处于 CODER_NODE_IDS 时展示 Schema。"""
+    """严格 fail-closed：仅在允许的调用范围且处于 CODER_NODE_IDS 时展示 Schema。"""
+    ev = ctx.deps.ev if ctx.deps is not None else None
+    if not is_coder_operator_allowed(ev):
+        return False
+    plan_ctx = get_plan_context()
+    return bool(plan_ctx is not None and plan_ctx.agent_profile in CODER_NODE_IDS)
+
+
+def visible_to_master_coder_nodes(ctx: RunContext[ToolContext]) -> bool:
+    """宿主机高危交付工具：仅主人触发的 CODER_NODE_IDS 可见。"""
     ev = ctx.deps.ev if ctx.deps is not None else None
     if not event_is_master(ev):
         return False
     plan_ctx = get_plan_context()
     return bool(plan_ctx is not None and plan_ctx.agent_profile in CODER_NODE_IDS)
+
+
+def visible_to_allowed_operator(ctx: RunContext[ToolContext]) -> bool:
+    """主代理与子代理共享工具（如 coder_search_history）的按范围可见门控。"""
+    ev = ctx.deps.ev if ctx.deps is not None else None
+    return is_coder_operator_allowed(ev)
 
 
 def is_reviewer_context() -> bool:

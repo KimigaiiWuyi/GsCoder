@@ -322,16 +322,26 @@ async def render_board_view(
     view: str = "overview",
     limit: int = 12,
     compact_for_init: bool = False,
+    operator_filter: str | None = None,
 ) -> str:
     """渲染实时编码看板态势：续作断点、并发冲突、在途/排队任务与近期历史。"""
     await ensure_run_record_table()
     norm_view = view.strip().lower() or "overview"
     eff_limit = max(1, min(limit, 40))
 
-    kanban_live = await AIAgentTask.list_by_status("running", "waiting_approval", "pending", "paused")
-    active_runs = await GsCoderRunRecord.list_active(exclude_task_id=current_task_id, limit=30)
+    raw_live = await AIAgentTask.list_by_status("running", "waiting_approval", "pending", "paused")
+    kanban_live = (
+        [kt for kt in raw_live if kt.owner_user_id == operator_filter] if operator_filter is not None else raw_live
+    )
+    active_runs = await GsCoderRunRecord.list_active(
+        exclude_task_id=current_task_id,
+        operator_id=operator_filter or "",
+        limit=30,
+    )
     run_by_tid = {r.task_id: r for r in active_runs}
     self_prev = await GsCoderRunRecord.get_by_task_id(current_task_id) if current_task_id else None
+    if self_prev is not None and operator_filter is not None and self_prev.operator_id != operator_filter:
+        self_prev = None
     sections: list[str] = []
 
     if self_prev is not None:
@@ -410,7 +420,7 @@ async def render_board_view(
     if norm_view in ("overview", "recent", "all"):
         rec_cap = min(eff_limit, 5) if compact_for_init else eff_limit
         recent_lines: list[str] = []
-        for r in await GsCoderRunRecord.search_records(limit=rec_cap + 5):
+        for r in await GsCoderRunRecord.search_records(operator_id=operator_filter or "", limit=rec_cap + 5):
             if r.task_id == current_task_id or r.status in ("running", "waiting_approval"):
                 continue
             ord_s = f"#{r.kanban_ordinal}" if r.kanban_ordinal > 0 else r.task_id[:8]
@@ -498,6 +508,7 @@ async def render_run_inspection(
     path_filter: str = "",
     offset: int = 1,
     limit: int = 80,
+    operator_filter: str | None = None,
 ) -> str:
     """按 record_uid / task_id / #ordinal / session_id 审阅概览、Diff、会话轨迹或看板日志。"""
     await ensure_run_record_table()
@@ -509,12 +520,17 @@ async def render_run_inspection(
         kt = await AIAgentTask.get_by_id(ref_id.strip())
         if kt is None:
             return f"未找到匹配 `{ref_id}` 的编码记录或 Kanban 任务，请先调用 `coder_search_history` 查询。"
+        if operator_filter is not None and kt.owner_user_id != operator_filter:
+            return "⛔ 权限隔离：无权查看其他用户的编码任务记录。"
         logs = await AIAgentTaskLog.get_for_task(kt.id, limit=page_len)
         log_lines = [f"- [{lg.timestamp.strftime('%Y-%m-%d %H:%M:%S')}] ({lg.event_type}) {lg.content}" for lg in logs]
         return (
             f"【Kanban 任务 #{kt.ordinal}】task_id=`{kt.id}` | profile=`{kt.agent_profile}` | status=`{kt.status}`\n"
             f"- goal: {kt.goal[:600]}" + ("\n【看板日志】\n" + "\n".join(log_lines) if log_lines else "")
         )
+
+    if operator_filter is not None and rec.operator_id != operator_filter:
+        return "⛔ 权限隔离：无权查看其他用户的编码任务记录。"
 
     dirty_list = parse_dirty_files_json(rec.dirty_files_json)
     ord_label = f"#{rec.kanban_ordinal}" if rec.kanban_ordinal > 0 else "-"

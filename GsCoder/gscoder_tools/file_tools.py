@@ -13,7 +13,7 @@ from pydantic_ai import RunContext
 
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.workspace import _is_inside, sync_workspace_file
 
 from .common import is_reviewer_context, visible_to_coder_nodes, ensure_session_workspace
@@ -25,6 +25,7 @@ from ..utils.permissions import (
     gate_or_run_once,
     get_ceiling_root,
     resolve_coder_path,
+    check_coder_operator,
     evaluate_read_access,
     evaluate_write_access,
     format_rel_to_ceiling,
@@ -150,7 +151,7 @@ async def _write_and_sync_file(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -171,11 +172,13 @@ async def coder_read_file(
     """
     if not path.strip():
         return "错误：`path` 不能为空"
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     _, ws_root = await ensure_session_workspace(state)
     ceiling = get_ceiling_root()
-    resolved_path = resolve_coder_path(path, ws_root, for_write=False, ceiling=ceiling)
-    verdict = evaluate_read_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling)
+    resolved_path = resolve_coder_path(path, ws_root, for_write=False, ceiling=ceiling, is_master=caller_is_master)
+    verdict = evaluate_read_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling, is_master=caller_is_master)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
@@ -255,7 +258,7 @@ async def coder_read_file(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=False,
@@ -277,11 +280,13 @@ async def coder_write_file(
     if not path.strip():
         return "错误：`path` 不能为空"
 
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     art_root, ws_root = await ensure_session_workspace(state)
     ceiling = get_ceiling_root()
-    resolved_path = resolve_coder_path(path, ws_root, for_write=True, ceiling=ceiling)
-    verdict = evaluate_write_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling)
+    resolved_path = resolve_coder_path(path, ws_root, for_write=True, ceiling=ceiling, is_master=caller_is_master)
+    verdict = evaluate_write_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling, is_master=caller_is_master)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason
@@ -326,7 +331,7 @@ async def coder_write_file(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=False,
@@ -356,11 +361,13 @@ async def coder_edit_file(
     if parse_err:
         return f"错误：{parse_err}"
 
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
+    state = get_or_create_ledger(ev=ev)
     art_root, ws_root = await ensure_session_workspace(state)
     ceiling = get_ceiling_root()
-    resolved_path = resolve_coder_path(path, ws_root, for_write=True, ceiling=ceiling)
-    verdict = evaluate_write_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling)
+    resolved_path = resolve_coder_path(path, ws_root, for_write=True, ceiling=ceiling, is_master=caller_is_master)
+    verdict = evaluate_write_access(resolved_path, ws_root, raw_path=path, ceiling=ceiling, is_master=caller_is_master)
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason

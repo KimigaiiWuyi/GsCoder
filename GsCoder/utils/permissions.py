@@ -24,6 +24,7 @@ from gsuid_core.logger import logger
 from gsuid_core.models import Event
 from gsuid_core.data_store import core_path
 from gsuid_core.ai_core.approval import tool_call_gate
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.runtime import get_plan_context
 from gsuid_core.ai_core.planning.workspace import (
     _is_inside,
@@ -32,7 +33,7 @@ from gsuid_core.ai_core.planning.workspace import (
     validate_raw_path_syntax as _core_validate_raw_path_syntax,
 )
 
-from ..gscoder_config.config import PermissionMode, get_permission_mode
+from ..gscoder_config.config import PermissionMode, get_access_scope, get_permission_mode
 
 HOST_PREFIX = "@host"
 _SELF_WRITE_BLOCK_PREFIXES: tuple[tuple[str, ...], ...] = (("gsuid_core", "plugins", "gscoder"),)
@@ -151,14 +152,31 @@ def check_secret_or_git_guard(
     )
 
 
+def is_coder_operator_allowed(ev: Event | None) -> bool:
+    if ev is None or not str(ev.user_id).strip():
+        return False
+    if event_is_master(ev):
+        return True
+    return get_access_scope() == "all_users"
+
+
+def check_coder_operator(ev: Event | None) -> tuple[bool, str]:
+    if is_coder_operator_allowed(ev):
+        return True, ""
+    if ev is None or not str(ev.user_id).strip():
+        return False, "🚫 缺少有效的用户会话身份，已拒绝执行。"
+    return False, "🚫 GsCoder 当前仅向 Bot 主人开放（可在 WebConsole 插件配置调整 `access_scope`）。"
+
+
 def resolve_coder_path(
     raw_path: str,
     own_workspace: Path,
     *,
     for_write: bool,
     ceiling: Path | None = None,
+    is_master: bool = True,
 ) -> Path:
-    """写操作仅显式 @host/ 或绝对路径指向外部，裸相对路径严格锚定 own_workspace；读操作按工作区→同任务→宿主回退。"""
+    """写操作仅显式 @host/ 或绝对路径指向外部，裸相对路径严格锚定 own_workspace；主人读操作支持宿主回退。"""
     eff_ceiling = (ceiling or get_ceiling_root()).resolve()
     ws_res = own_workspace.resolve()
     cleaned = raw_path.strip()
@@ -179,9 +197,10 @@ def resolve_coder_path(
         sib = (art_parent / cand).resolve()
         if _is_inside(sib, art_parent) and sib.exists():
             return sib
-    host_cand = (eff_ceiling / cand).resolve()
-    if _is_inside(host_cand, eff_ceiling) and host_cand.exists():
-        return host_cand
+    if is_master:
+        host_cand = (eff_ceiling / cand).resolve()
+        if _is_inside(host_cand, eff_ceiling) and host_cand.exists():
+            return host_cand
     return ws_cand
 
 
@@ -192,6 +211,7 @@ def evaluate_read_access(
     raw_path: str = "",
     mode: PermissionMode | None = None,
     ceiling: Path | None = None,
+    is_master: bool = True,
 ) -> AccessCheckResult:
     eff_ceiling = (ceiling or get_ceiling_root()).resolve()
     eff_mode = mode or get_permission_mode()
@@ -209,6 +229,12 @@ def evaluate_read_access(
         return AccessCheckResult(AccessDecision.DENY, res, sec_err)
     if _is_inside(res, ws_res) or _is_inside(res, ws_task_root):
         return AccessCheckResult(AccessDecision.ALLOW, res)
+    if not is_master:
+        return AccessCheckResult(
+            AccessDecision.DENY,
+            res,
+            "⛔ 权限隔离：非主人会话仅允许读取当前任务自身的工作区，无权访问其他用户工作区或宿主机目录。",
+        )
     if _is_inside(res, get_data_root(eff_ceiling)) and eff_mode != "turbo":
         rel = format_rel_to_ceiling(res, eff_ceiling)
         return AccessCheckResult(AccessDecision.ASK_ONCE, res, f"读取非当前工作区的受限数据路径 `{rel}` 需要单次授权")
@@ -222,6 +248,7 @@ def evaluate_write_access(
     raw_path: str = "",
     mode: PermissionMode | None = None,
     ceiling: Path | None = None,
+    is_master: bool = True,
 ) -> AccessCheckResult:
     eff_ceiling = (ceiling or get_ceiling_root()).resolve()
     eff_mode = mode or get_permission_mode()
@@ -238,7 +265,15 @@ def evaluate_write_access(
         res, eff_ceiling, for_write=True, artifact_root=ws_res if in_own_art else None
     ):
         return AccessCheckResult(AccessDecision.DENY, res, sec_err)
-    if in_own_art or eff_mode == "turbo":
+    if in_own_art:
+        return AccessCheckResult(AccessDecision.ALLOW, res)
+    if not is_master:
+        return AccessCheckResult(
+            AccessDecision.DENY,
+            res,
+            "⛔ 权限隔离：非主人会话仅允许写入当前任务自身的工作区目录。",
+        )
+    if eff_mode == "turbo":
         return AccessCheckResult(AccessDecision.ALLOW, res)
     rel = format_rel_to_ceiling(res, eff_ceiling)
     return AccessCheckResult(AccessDecision.ASK_ONCE, res, f"写入工作区之外的路径 `{rel}` 需要单次授权")
@@ -480,6 +515,7 @@ def evaluate_shell_access(
     shell_mode: str = "foreground",
     mode: PermissionMode | None = None,
     ceiling: Path | None = None,
+    is_master: bool = True,
 ) -> ShellAccessResult:
     eff_ceiling = (ceiling or get_ceiling_root()).resolve()
     eff_mode = mode or get_permission_mode()
@@ -487,9 +523,17 @@ def evaluate_shell_access(
     if cwd_raw.strip():
         if cwd_syn := validate_raw_path_syntax(cwd_raw):
             return ShellAccessResult(AccessDecision.DENY, ws_res, reason=cwd_syn)
-    resolved_cwd = resolve_coder_path(cwd_raw or ".", ws_res, for_write=True, ceiling=eff_ceiling)
+    resolved_cwd = resolve_coder_path(cwd_raw or ".", ws_res, for_write=True, ceiling=eff_ceiling, is_master=is_master)
     if not _is_inside(resolved_cwd, eff_ceiling):
         return ShellAccessResult(AccessDecision.DENY, resolved_cwd, reason=f"⛔ 越界拒绝：cwd `{resolved_cwd}` 越界。")
+    if not is_master and not (
+        _is_inside(resolved_cwd, ws_res) and _is_inside(resolved_cwd, get_artifacts_root(eff_ceiling))
+    ):
+        return ShellAccessResult(
+            AccessDecision.DENY,
+            resolved_cwd,
+            reason="⛔ 权限隔离：非主人会话终端工作目录仅限当前任务工作区内。",
+        )
     if cwd_sec := check_secret_or_git_guard(
         resolved_cwd,
         eff_ceiling,
@@ -504,6 +548,16 @@ def evaluate_shell_access(
         safe_argv, iso_py = parse_safe_verification_argv(command, resolved_cwd, ws_res, eff_ceiling)
         if safe_argv is not None:
             return ShellAccessResult(AccessDecision.ALLOW, resolved_cwd, safe_argv, isolated_python=iso_py)
+    if not is_master:
+        return ShellAccessResult(
+            AccessDecision.DENY,
+            resolved_cwd,
+            reason=(
+                "⛔ 权限隔离：非主人会话仅允许在自身工作区内运行隔离静态校验"
+                "（`python -m py_compile` / `compileall` 或 `ruff check` / `ruff format --check`），"
+                "不支持自由终端与后台进程。"
+            ),
+        )
     if eff_mode == "turbo":
         return ShellAccessResult(AccessDecision.ALLOW, resolved_cwd)
     rel_cwd = format_rel_to_ceiling(resolved_cwd, eff_ceiling)

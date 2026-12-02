@@ -222,11 +222,14 @@ class GsCoderRunRecord(BaseIDModel, table=True):
         session: AsyncSession,
         *,
         exclude_task_id: str = "",
+        operator_id: str = "",
         limit: int = 30,
     ) -> list[GsCoderRunRecord]:
         stmt = select(cls).where(col(cls.status).in_(("running", "waiting_approval", "pending")))
         if exclude_task_id:
             stmt = stmt.where(col(cls.task_id) != exclude_task_id)
+        if operator_id.strip():
+            stmt = stmt.where(col(cls.operator_id) == operator_id.strip())
         stmt = stmt.order_by(col(cls.updated_at).desc(), col(cls.id).desc()).limit(max(1, limit))
         return list((await session.execute(stmt)).scalars().all())
 
@@ -239,6 +242,7 @@ class GsCoderRunRecord(BaseIDModel, table=True):
         keyword: str = "",
         target_name: str = "",
         status: str = "",
+        operator_id: str = "",
         since_ts: int = 0,
         limit: int = 15,
     ) -> list[GsCoderRunRecord]:
@@ -247,6 +251,8 @@ class GsCoderRunRecord(BaseIDModel, table=True):
             stmt = stmt.where(col(cls.updated_at) >= since_ts)
         if status.strip():
             stmt = stmt.where(col(cls.status) == status.strip())
+        if operator_id.strip():
+            stmt = stmt.where(col(cls.operator_id) == operator_id.strip())
         if target_name.strip():
             stmt = stmt.where(col(cls.target_name).contains(target_name.strip()))
         kw = keyword.strip()

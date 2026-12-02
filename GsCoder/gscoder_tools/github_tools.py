@@ -10,10 +10,15 @@ from pydantic_ai import RunContext
 
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master, check_high_risk_operator
 from gsuid_core.ai_core.planning.workspace import _is_inside
 
-from .common import is_reviewer_context, visible_to_coder_nodes, ensure_session_workspace
+from .common import (
+    is_reviewer_context,
+    visible_to_coder_nodes,
+    ensure_session_workspace,
+    visible_to_master_coder_nodes,
+)
 from ..utils.ledger import get_or_create_ledger
 from .deliver_tools import _maybe_cleanup_worktree, _check_verification_gate
 from ..utils.worktree import compute_git_repo_fingerprint
@@ -23,6 +28,7 @@ from ..utils.permissions import (
     get_ceiling_root,
     get_artifacts_root,
     resolve_coder_path,
+    check_coder_operator,
     evaluate_read_access,
     evaluate_write_access,
     record_coder_violation,
@@ -70,7 +76,7 @@ def _parse_inline_comments(raw_json: str) -> tuple[list[InlineReviewComment], st
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -102,7 +108,7 @@ async def coder_github_status(ctx: RunContext[ToolContext], repo: str = "") -> s
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     timeout=240.0,
@@ -122,7 +128,7 @@ async def coder_github_fetch_pr(
         pr_number: Pull Request 编号（正整数）
         checkout_code: 是否同时将 PR 浅检出至 `_pr_review/pr_src_<N>/`，默认 False
     """
-    state = get_or_create_ledger()
+    state = get_or_create_ledger(ev=ctx.deps.ev)
     cleaned = clean_repo_slug(repo)
     state.target_name = f"{cleaned}#{pr_number}"
     art_root, _ = await ensure_session_workspace(state)
@@ -146,7 +152,7 @@ async def coder_github_fetch_pr(
     category="default",
     capability_domain="代码工程",
     check_func=check_high_risk_operator,
-    visible_when=visible_to_coder_nodes,
+    visible_when=visible_to_master_coder_nodes,
     hide_from_main=True,
     code_callable=False,
 )
@@ -168,6 +174,8 @@ async def coder_github_review_pr(
         body: 总体审查总结正文（Markdown）
         comments_json: 可选行级评论 JSON 数组，元素为 {"path": "文件路径", "line": 行号, "body": "评论"}
     """
+    if not event_is_master(ctx.deps.ev):
+        return "🚫 权限拒绝：仅 Bot 主人可提交远端 GitHub PR Review。"
     cleaned = clean_repo_slug(repo)
     wl_ok, wl_err = is_github_repo_write_allowed(cleaned)
     if not wl_ok:
@@ -219,7 +227,7 @@ async def coder_github_review_pr(
     category="default",
     capability_domain="代码工程",
     check_func=check_high_risk_operator,
-    visible_when=visible_to_coder_nodes,
+    visible_when=visible_to_master_coder_nodes,
     hide_from_main=True,
     timeout=240.0,
     code_callable=False,
@@ -250,6 +258,8 @@ async def coder_github_push(
         pr_body: 创建 PR 时的正文说明（Markdown）
         allow_default_branch: 是否显式允许直接推送到默认主分支，默认 False
     """
+    if not event_is_master(ctx.deps.ev):
+        return "🚫 权限拒绝：仅 Bot 主人可向远端 GitHub 推送分支或发起 PR。"
     if is_reviewer_context():
         return "错误：代码审查代理为只读模式，禁止调用 `coder_github_push`。"
 

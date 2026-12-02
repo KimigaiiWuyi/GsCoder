@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
-from typing import Literal
+from typing import Literal, Callable
 
 from gsuid_core.utils.plugins_config.models import (
     GSC,
@@ -17,8 +17,36 @@ from gsuid_core.utils.plugins_config.gs_config import StringConfig
 from ..utils.resource import CONFIG_FILE
 
 PermissionMode = Literal["request_review", "turbo"]
+AccessScope = Literal["master_only", "all_users"]
+
+_CONFIG_LISTENERS: list[Callable[[], None]] = []
+
+
+def register_config_listener(listener: Callable[[], None]) -> None:
+    if listener not in _CONFIG_LISTENERS:
+        _CONFIG_LISTENERS.append(listener)
+
+
+class _GsCoderStringConfig(StringConfig):
+    """配置写回磁盘后同步触发内存态能力节点更新，实现 WebConsole 保存即时生效。"""
+
+    def write_config(self) -> None:
+        super().write_config()
+        for listener in list(_CONFIG_LISTENERS):
+            listener()
+
 
 CONFIG_DEFAULT: dict[str, GSC] = {
+    "access_scope": GsStrConfig(
+        title="允许调用的用户范围",
+        desc=(
+            "master_only（默认，仅 Bot 主人可委派编码与审查代理）"
+            "或 all_users（允许非主人调用；非主人强制隔离在其自身任务的独立 scratch 工作区与公开 PR 只读审查内，"
+            "禁止访问他人工作区与宿主机目录、禁止本地 Worktree/装插件/推 GitHub、历史按本人隔离；保存即生效）。"
+        ),
+        data="master_only",
+        options=["master_only", "all_users"],
+    ),
     "permission_mode": GsStrConfig(
         title="本地权限模式",
         desc=(
@@ -79,7 +107,7 @@ CONFIG_DEFAULT: dict[str, GSC] = {
     ),
 }
 
-GSCODER_CONFIG = StringConfig("GsCoder", CONFIG_FILE, CONFIG_DEFAULT)
+GSCODER_CONFIG = _GsCoderStringConfig("GsCoder", CONFIG_FILE, CONFIG_DEFAULT)
 
 
 def get_int_cfg(key: str, fallback: int, *, min_value: int = 1) -> int:
@@ -132,3 +160,16 @@ def get_permission_mode() -> PermissionMode:
 
 def set_permission_mode(mode: PermissionMode) -> bool:
     return GSCODER_CONFIG.set_config("permission_mode", mode)
+
+
+def get_access_scope() -> AccessScope:
+    val = get_str_cfg("access_scope", "master_only").lower()
+    return "all_users" if val == "all_users" else "master_only"
+
+
+def is_master_only_scope() -> bool:
+    return get_access_scope() != "all_users"
+
+
+def set_access_scope(scope: AccessScope) -> bool:
+    return GSCODER_CONFIG.set_config("access_scope", scope)

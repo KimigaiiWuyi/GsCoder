@@ -15,10 +15,15 @@ from pydantic_ai import RunContext
 
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master, check_high_risk_operator
 from gsuid_core.ai_core.planning.workspace import _is_inside, put_artifact
 
-from .common import is_reviewer_context, visible_to_coder_nodes, ensure_session_workspace
+from .common import (
+    is_reviewer_context,
+    visible_to_coder_nodes,
+    ensure_session_workspace,
+    visible_to_master_coder_nodes,
+)
 from ..utils.ledger import WorkspaceSessionState, get_or_create_ledger
 from ..utils.resource import STAGING_DIR, rmtree_force_sync
 from ..utils.worktree import (
@@ -31,6 +36,7 @@ from ..utils.permissions import (
     AccessDecision,
     gate_or_run_once,
     get_ceiling_root,
+    check_coder_operator,
     evaluate_write_access,
     format_rel_to_ceiling,
     record_coder_violation,
@@ -211,7 +217,7 @@ async def _maybe_cleanup_worktree(state: WorkspaceSessionState) -> str:
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=False,
@@ -235,7 +241,7 @@ async def coder_finalize(
     if is_reviewer_context():
         return "错误：代码审查代理无需调用 `coder_finalize`，请直接返回结构化审查报告。"
 
-    state = get_or_create_ledger()
+    state = get_or_create_ledger(ev=ctx.deps.ev)
     gate_err = _check_verification_gate(state, skip_verify_reason)
     if gate_err:
         return gate_err
@@ -313,7 +319,7 @@ async def coder_finalize(
     category="default",
     capability_domain="代码工程",
     check_func=check_high_risk_operator,
-    visible_when=visible_to_coder_nodes,
+    visible_when=visible_to_master_coder_nodes,
     hide_from_main=True,
     code_callable=False,
 )
@@ -333,6 +339,8 @@ async def coder_install_plugin(
         source_dir: 相对于当前工作区的插件源目录，留空默认使用 `<plugin_name>`
         hot_reload: 安装后是否调用框架 `reload_plugin_async` 热加载生效，默认 True
     """
+    if not event_is_master(ctx.deps.ev):
+        return "🚫 权限拒绝：仅 Bot 主人可执行宿主机插件安装与热加载。"
     if is_reviewer_context():
         return "错误：代码审查代理为只读模式，禁止调用 `coder_install_plugin`。"
 
@@ -454,7 +462,7 @@ async def coder_install_plugin(
     category="default",
     capability_domain="代码工程",
     check_func=check_high_risk_operator,
-    visible_when=visible_to_coder_nodes,
+    visible_when=visible_to_master_coder_nodes,
     hide_from_main=True,
     code_callable=False,
 )
@@ -470,6 +478,8 @@ async def coder_merge_worktree(
         commit_message: 提交说明（如 "fix: 修复某模块解析异常"）
         target_branch: 要合并回的原仓库目标分支名，留空则合并回原仓库当前检出分支
     """
+    if not event_is_master(ctx.deps.ev):
+        return "🚫 权限拒绝：仅 Bot 主人可执行宿主机仓库 Worktree 合并。"
     if is_reviewer_context():
         return "错误：代码审查代理为只读模式，禁止调用 `coder_merge_worktree`。"
 

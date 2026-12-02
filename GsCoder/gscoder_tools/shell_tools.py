@@ -13,7 +13,7 @@ from pydantic_ai import RunContext
 
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.workspace import (
     _is_inside,
     register_workspace_artifacts,
@@ -36,6 +36,7 @@ from ..utils.permissions import (
     AccessDecision,
     gate_or_run_once,
     get_ceiling_root,
+    check_coder_operator,
     evaluate_shell_access,
     format_rel_to_ceiling,
     record_coder_violation,
@@ -103,7 +104,7 @@ def _resolve_whitelist_exe(bin_name: str, env: dict[str, str]) -> tuple[str | No
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     timeout=660.0,
@@ -132,9 +133,11 @@ async def coder_shell(
     if is_reviewer_context():
         return "错误：代码审查代理为严格只读模式，禁止调用 `coder_shell`。"
 
+    ev = ctx.deps.ev
+    caller_is_master = event_is_master(ev)
     norm_mode = mode.strip().lower() or "foreground"
     max_chars = get_int_cfg("max_output_chars", 3600)
-    state = get_or_create_ledger()
+    state = get_or_create_ledger(ev=ev)
     art_root, ws_root = await ensure_session_workspace(state)
     iso_home = art_root.parent / "_isolated_home"
     ceiling = get_ceiling_root()
@@ -158,7 +161,9 @@ async def coder_shell(
     if not command.strip():
         return "错误：`command` 不能为空"
 
-    verdict = evaluate_shell_access(command, cwd, ws_root, shell_mode=norm_mode, ceiling=ceiling)
+    verdict = evaluate_shell_access(
+        command, cwd, ws_root, shell_mode=norm_mode, ceiling=ceiling, is_master=caller_is_master
+    )
     if verdict.decision == AccessDecision.DENY:
         await record_coder_violation(verdict.reason)
         return verdict.reason

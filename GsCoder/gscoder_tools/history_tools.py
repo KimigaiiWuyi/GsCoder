@@ -7,21 +7,29 @@ from datetime import datetime
 
 from pydantic_ai import RunContext
 
+from gsuid_core.models import Event
 from gsuid_core.ai_core.models import ToolContext
 from gsuid_core.ai_core.register import ai_tools
-from gsuid_core.ai_core.tool_risk import check_high_risk_operator, visible_to_master_operator
+from gsuid_core.ai_core.tool_risk import event_is_master
 from gsuid_core.ai_core.planning.runtime import get_plan_context
 
-from .common import CODER_NODE_IDS, visible_to_coder_nodes
+from .common import CODER_NODE_IDS, visible_to_coder_nodes, visible_to_allowed_operator
 from ..utils.ledger import get_or_create_ledger
 from ..database.models import GsCoderRunRecord, ensure_run_record_table
+from ..utils.permissions import check_coder_operator
 from ..utils.history_archive import render_board_view, render_run_inspection, parse_dirty_files_json
+
+
+def _operator_filter_for(ev: Event | None) -> str | None:
+    if event_is_master(ev):
+        return None
+    return str(ev.user_id).strip() if ev is not None else ""
 
 
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -38,16 +46,17 @@ async def coder_inspect_board(
         view: 视图范围，可选 "overview" / "active" / "queued" / "recent"
         limit: 每个分区最多展示的任务条数，默认 12
     """
-    _ = ctx
-    state = get_or_create_ledger()
+    ev = ctx.deps.ev
+    state = get_or_create_ledger(ev=ev)
     cur_tid = state.kanban_task_id or state.key
     return await render_board_view(
-        current_task_id=cur_tid if cur_tid != "adhoc_default" else "",
+        current_task_id=cur_tid if not cur_tid.startswith("adhoc_") else "",
         current_target=state.target_name,
         current_dirty=state.dirty_files,
         view=view,
         limit=limit,
         compact_for_init=False,
+        operator_filter=_operator_filter_for(ev),
     )
 
 
@@ -60,8 +69,8 @@ async def coder_inspect_board(
         "查看编码任务看板历史与修改文件",
     ],
     aliases=["GsCoder·编码历史", "GsCoder·查找代码改动", "GsCoder·历史开发会话", "GsCoder·代码看板历史"],
-    check_func=check_high_risk_operator,
-    visible_when=visible_to_master_operator,
+    check_func=check_coder_operator,
+    visible_when=visible_to_allowed_operator,
     hide_from_main=False,
     code_callable=True,
 )
@@ -83,13 +92,14 @@ async def coder_search_history(
         days: 回溯最近多少天内的记录（默认 30 天，传 0 表示不限时间）
         limit: 返回最大记录条数（默认 10，最大 50）
     """
-    _ = ctx
+    op_filter = _operator_filter_for(ctx.deps.ev)
     await ensure_run_record_table()
     since_ts = int(time.time()) - days * 86400 if days > 0 else 0
     rows = await GsCoderRunRecord.search_records(
         keyword=query,
         target_name=target_name,
         status=status,
+        operator_id=op_filter if op_filter is not None else "",
         since_ts=since_ts,
         limit=max(1, min(limit, 50)),
     )
@@ -127,7 +137,7 @@ async def coder_search_history(
 @ai_tools(
     category="default",
     capability_domain="代码工程",
-    check_func=check_high_risk_operator,
+    check_func=check_coder_operator,
     visible_when=visible_to_coder_nodes,
     hide_from_main=True,
     code_callable=True,
@@ -150,9 +160,13 @@ async def coder_inspect_run(
         offset: 分页起始行号或起始轨迹条数（从 1 开始），默认 1
         limit: 单次最多返回行数或条数，默认 80
     """
-    _ = ctx
     if not ref_id.strip():
         return "错误：`ref_id` 不能为空，请先调用 `coder_search_history` 或 `coder_inspect_board` 获取任务标识。"
     return await render_run_inspection(
-        ref_id=ref_id, section=section, path_filter=path_filter, offset=offset, limit=limit
+        ref_id=ref_id,
+        section=section,
+        path_filter=path_filter,
+        offset=offset,
+        limit=limit,
+        operator_filter=_operator_filter_for(ctx.deps.ev),
     )
